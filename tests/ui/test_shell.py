@@ -108,6 +108,9 @@ def test_rotated_selection_lands_on_glyphs(win, qtbot, rotated_pdf):
     r = v.doc[0].search_for("gamma")[0]
     tool.sel.double(v, 0, r.tl + (r.br - r.tl) * 0.5)
     assert tool.sel.text(v) == "gamma"
+    from revpdf.ui.viewer.view import qrect
+
+    v.centerOn(qrect(v.pdf_to_scene(0, r)).center())  # docks may leave the word outside a narrow viewport
     settle(qtbot, v)
     img = v.viewport().grab().toImage()
     q = tool.sel.quads(v)[0]

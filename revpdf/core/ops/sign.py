@@ -6,6 +6,7 @@ import ctypes
 import datetime as dt
 import hashlib
 import io
+import logging
 import ssl
 from ctypes import wintypes
 from dataclasses import dataclass
@@ -401,6 +402,9 @@ def validate_file(path: str, password: str | None = None) -> list[SigStatus]:
     from pyhanko.sign.validation.status import SignatureCoverageLevel
     from pyhanko_certvalidator import ValidationContext
 
+    # pyHanko logs every untrusted chain with a traceback; the outcome is reported in SigStatus
+    for name in ("pyhanko", "pyhanko_certvalidator"):
+        logging.getLogger(name).setLevel(logging.CRITICAL)
     roots = _trust_roots()
     out: list[SigStatus] = []
     with open(path, "rb") as f:

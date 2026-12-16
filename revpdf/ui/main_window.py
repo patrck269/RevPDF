@@ -417,7 +417,8 @@ class MainWindow(QMainWindow):
         self._update_tab_title(tab)
         tab.view.set_layout_mode(settings.default_layout if settings.default_layout in
                                  ("single", "continuous", "two_up", "two_up_continuous") else "continuous")
-        QTimer.singleShot(0, lambda t=tab: self._apply_default_zoom(t))
+        # fit modes persist in the view and are re-applied when the viewport gets its final size
+        self._apply_default_zoom(tab)
         return tab
 
     def _apply_default_zoom(self, tab: DocumentTab) -> None:

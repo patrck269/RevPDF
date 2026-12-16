@@ -67,8 +67,9 @@ class MainWindow(QMainWindow):
         # hooks for features
         self.form_click_handler: Callable | None = None
         self.annot_click_handler: Callable | None = None
-        self.hover_cursor: Callable | None = None
+        self.hover_cursors: list[Callable] = []
         self.selection_actions: list[Callable] = []
+        self.overlay_painters: list[Callable] = []  # shared by every tab's PdfView
 
         self._regs: list[_Reg] = []
         self._mode_actions: dict[str, list[QAction]] = {m: [] for m in MODES}

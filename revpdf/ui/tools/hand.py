@@ -98,8 +98,12 @@ class HandTool(Tool):
             self.view.verticalScrollBar().setValue(self._scroll[1] - d.y())
             return True
         over_link = link_at(self.view, pno, pt) is not None
-        hover = getattr(self.win, "hover_cursor", None) if self.win is not None else None
-        cur = hover(self.view, pno, pt) if hover is not None and pno is not None else None
+        cur = None
+        if self.win is not None and pno is not None:
+            for hover in self.win.hover_cursors:
+                cur = hover(self.view, pno, pt)
+                if cur is not None:
+                    break
         if over_link:
             self.view.viewport().setCursor(Qt.CursorShape.PointingHandCursor)
         elif cur is not None:

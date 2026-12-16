@@ -17,9 +17,12 @@ MainWindow API used by features:
     win.open_bytes(data, title) ; win.open_path(path)
     win.warn(text) ; win.info(text) ; win.status(text, ms=5000)
     win.refresh_actions()                       # re-evaluate enabled state
-Hooks (set by features): win.form_click_handler, win.annot_click_handler, win.hover_cursor
-(callables (view, pno, pt, ev) -> bool / (view, pno, pt) -> QCursor | None) and
-win.selection_actions: list[Callable[[pno, quads, text], QAction | None]].
+Hooks (set by features): win.form_click_handler, win.annot_click_handler
+(callables (view, pno, pt, ev) -> bool, consulted by HandTool on left press, forms first),
+win.hover_cursors: list[Callable[[view, pno, pt], Qt.CursorShape | None]] (HandTool hover), and
+win.selection_actions: list[Callable[[pno, quads, text], QAction | None]] (text-selection context menu).
+View overlays: win.overlay_painters: list[Callable[[QPainter, PdfView], None]], shared by every tab's
+PdfView, painted in scene coordinates before the active tool's paint().
 Signals: win.tab_changed(tab|None), win.mode_changed(str), win.tool_changed(tool).
 """
 from __future__ import annotations

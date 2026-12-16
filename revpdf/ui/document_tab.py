@@ -14,6 +14,8 @@ class DocumentTab(QWidget):
         self.session = session
         self.win = win
         self.view = PdfView(session, self)
+        if win is not None:
+            self.view.overlay_painters = win.overlay_painters
         self.find_bar = FindBar(self.view, self)
         self.find_bar.hide()
         self.stack = QStackedWidget(self)

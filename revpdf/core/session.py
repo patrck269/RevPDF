@@ -413,6 +413,12 @@ class DocumentSession(QObject):
         self._write_meta()
         self._emit(ALL_CHANGED, was_dirty)
 
+    def refresh_view(self) -> None:
+        """Re-render every page without a document change (e.g. layer visibility)."""
+        cs = ChangeSet(pages=frozenset(range(self.doc.page_count)))
+        self._bump_pages(cs)
+        self.changed.emit(cs)
+
     # ------------------------------------------------------------------ security
     def can(self, perm: int) -> bool:
         return self.auth_level != 2 or bool(self.doc.permissions & perm)

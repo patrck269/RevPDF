@@ -41,25 +41,39 @@ def _dist2(r: pymupdf.Rect, p: pymupdf.Point) -> float:
 
 
 def nearest(chars: list[Char], p: pymupdf.Point) -> int:
+    """Index of the char closest to p (box distance, then distance to the box center)."""
     if not chars:
         return -1
     best, bi = None, 0
     for i, ch in enumerate(chars):
-        d = _dist2(ch.rect, p)
-        if best is None or d < best:
-            best, bi = d, i
-            if d == 0:
-                # prefer the char whose horizontal center is past p for caret-like ends
-                break
+        r = ch.rect
+        cx, cy = (r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2
+        key = (_dist2(r, p), (cx - p.x) ** 2 + (cy - p.y) ** 2)
+        if best is None or key < best:
+            best, bi = key, i
     return bi
 
 
 def select(chars: list[Char], a: pymupdf.Point, b: pymupdf.Point) -> tuple[int, int]:
-    """Inclusive (start, end) char indices of the selection between two points."""
+    """Inclusive (start, end) char indices between two points, caret-style.
+
+    A char is included when the drag passes its horizontal midpoint.
+    """
     if not chars:
         return (0, -1)
     i, j = nearest(chars, a), nearest(chars, b)
-    return (i, j) if i <= j else (j, i)
+    if (i, a.x) > (j, b.x):
+        i, j, a, b = j, i, b, a
+    ri, rj = chars[i].rect, chars[j].rect
+    if a.x > (ri.x0 + ri.x1) / 2 and i < j:
+        i += 1
+    if b.x < (rj.x0 + rj.x1) / 2 and j > i:
+        j -= 1
+    while i <= j and chars[i].c.isspace() and i < j:
+        i += 1
+    while j >= i and chars[j].c.isspace() and j > i:
+        j -= 1
+    return (i, j)
 
 
 def word_at(chars: list[Char], idx: int) -> tuple[int, int]:

@@ -25,6 +25,8 @@ check dot lock lock-open shield-check id-card scan-text minimize-2 git-compare i
 file-text file-code file-type file-plus-2 clipboard file archive list-checks book-open
 file-image file-spreadsheet square-x search-x brush-cleaning columns-2 rectangle-vertical
 gallery-vertical-end file-stack home refresh-cw help-circle log-out mouse-pointer chevron-down
+square-mouse-pointer square-chevron-down rectangle-ellipsis sliders-horizontal a-arrow-up a-arrow-down
+bold italic align-left align-center align-right align-justify external-link map-pin
 """.split()
 
 BASE = "https://unpkg.com/lucide-static@latest"

@@ -7,6 +7,7 @@ from typing import Literal
 
 import pymupdf
 
+from revpdf.core.geometry import to_pdf
 from revpdf.core.session import ChangeSet, CommandError
 
 _STRUCT = ChangeSet(pages=None, toc=True)
@@ -96,25 +97,74 @@ def replace(doc, pnos, path, password=None) -> ChangeSet:
     return _STRUCT
 
 
+def _set_crop(page: pymupdf.Page, rect_pdf: pymupdf.Rect) -> None:
+    """rect_pdf is in unrotated page space (relative to the current crop box, like all
+    other page geometry); set_cropbox wants MediaBox-based coordinates."""
+    off = page.cropbox_position
+    r = pymupdf.Rect(rect_pdf) + (off.x, off.y, off.x, off.y)
+    r &= page.mediabox
+    if r.is_empty or r.width < 1 or r.height < 1:
+        raise CommandError("The crop area is outside the page")
+    page.set_cropbox(r)
+
+
 def crop(doc, pnos, rect_pdf: pymupdf.Rect) -> ChangeSet:
     for p in pnos:
-        page = doc[p]
-        r = pymupdf.Rect(rect_pdf) & page.mediabox
-        if r.is_empty:
-            raise CommandError("The crop area is outside the page")
-        page.set_cropbox(r)
+        _set_crop(doc[p], rect_pdf)
     return ChangeSet(pages=frozenset(pnos))
 
 
 def crop_each(doc, rects: dict[int, pymupdf.Rect]) -> ChangeSet:
-    """Per-page crop boxes in unrotated PDF space."""
+    """Per-page crop rects in unrotated page space."""
     for p, r in rects.items():
-        page = doc[p]
-        rr = pymupdf.Rect(r) & page.mediabox
-        if rr.is_empty:
-            raise CommandError("The crop area is outside the page")
-        page.set_cropbox(rr)
+        _set_crop(doc[p], r)
     return ChangeSet(pages=frozenset(rects))
+
+
+def white_margin_rect(page: pymupdf.Page, threshold: int = 250) -> pymupdf.Rect | None:
+    """Unrotated page-space rect of the non-white content (None for a blank page)."""
+    pix = page.get_pixmap(dpi=72, alpha=False, colorspace=pymupdf.csGRAY)
+    w, h, stride = pix.width, pix.height, pix.stride
+    data = pix.samples_mv
+    x0, y0, x1, y1 = w, h, -1, -1
+    for y in range(h):
+        row = data[y * stride: y * stride + w]
+        dark = [i for i, v in enumerate(row) if v < threshold]
+        if dark:
+            y0 = min(y0, y)
+            y1 = y
+            x0 = min(x0, dark[0])
+            x1 = max(x1, dark[-1])
+    if x1 < 0:
+        return None
+    sx, sy = page.rect.width / w, page.rect.height / h
+    disp = pymupdf.Rect(x0 * sx, y0 * sy, (x1 + 1) * sx, (y1 + 1) * sy)
+    return to_pdf(page, disp)
+
+
+def combine(entries: list[tuple[str, str | None, list[int] | None, str]], add_bookmarks: bool) -> bytes:
+    """entries: (pdf_or_image_path, password, 0-based page list or None for all, bookmark title)."""
+    out = pymupdf.open()
+    toc: list[list] = []
+    try:
+        for path, password, pnos, title in entries:
+            src = _open_source(path, password)
+            try:
+                start = out.page_count
+                sel = list(range(src.page_count)) if pnos is None else [p for p in pnos if p < src.page_count]
+                for a, b in _runs(sel):
+                    out.insert_pdf(src, from_page=a, to_page=b)
+                if add_bookmarks and out.page_count > start:
+                    toc.append([1, title, start + 1])
+            finally:
+                src.close()
+        if out.page_count == 0:
+            raise CommandError("No pages to combine")
+        if add_bookmarks:
+            out.set_toc(toc)
+        return out.tobytes(garbage=3, deflate=True)
+    finally:
+        out.close()
 
 
 def set_labels(doc, rules: list[dict]) -> ChangeSet:

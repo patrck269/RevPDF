@@ -96,6 +96,10 @@ class DocumentSession(QObject):
         self.layer_states: dict[int, bool] = {}
         self.marks: list[int] = []
         self.labels: list[str] = []
+        # per history position: "" (base), "a" (appended section in rev_NNNN.bin) or
+        # "r" (whole-file replacement: rev_NNNN.full after, pre_NNNN.full before), used when
+        # MuPDF refuses an incremental save (e.g. after applying redactions)
+        self.kinds: list[str] = []
         self.pos = 0
         self.saved_pos = 0
         self._lock_fd: int | None = None
@@ -191,13 +195,12 @@ class DocumentSession(QObject):
         s.title = meta.get("title") or "Recovered.pdf"
         s.marks = list(meta["marks"])
         s.labels = list(meta["labels"])
+        s.kinds = list(meta.get("kinds") or ([""] + ["a"] * (len(s.marks) - 1)))
         s.pos = int(meta["pos"])
         s.saved_pos = int(meta["saved_pos"])
         s.has_signatures = bool(meta.get("has_signatures"))
         s.needs_rewrite = bool(meta.get("needs_rewrite"))
-        # The working file may hold redo sections beyond pos only in rev files.
-        with open(s.work, "r+b") as f:
-            f.truncate(s.marks[s.pos])
+        s._rebuild_work()
         probe = pymupdf.open(s.work)
         try:
             if probe.needs_pass:
@@ -220,9 +223,25 @@ class DocumentSession(QObject):
         s.page_rev = [0] * s.doc.page_count
         return s
 
+    def _rebuild_work(self) -> None:
+        """Reconstruct work.pdf for self.pos from the history files (crash recovery)."""
+        last_r = max((i for i in range(1, self.pos + 1) if self.kinds[i] == "r"), default=0)
+        if last_r:
+            shutil.copyfile(self._full_file("rev", last_r), self.work)
+            with open(self.work, "ab") as f:
+                for i in range(last_r + 1, self.pos + 1):
+                    f.write(self._rev_file(i).read_bytes())
+            return
+        later_r = min((i for i in range(self.pos + 1, len(self.kinds)) if self.kinds[i] == "r"), default=0)
+        if later_r and self._full_file("pre", later_r).exists():
+            shutil.copyfile(self._full_file("pre", later_r), self.work)
+        with open(self.work, "r+b") as f:
+            f.truncate(self.marks[self.pos])
+
     def _start_history(self, saved: bool) -> None:
         self.marks = [os.path.getsize(self.work)]
         self.labels = [""]
+        self.kinds = [""]
         self.pos = 0
         self.saved_pos = 0 if saved else -1
         self._reopen()
@@ -256,12 +275,16 @@ class DocumentSession(QObject):
     def _rev_file(self, index: int) -> Path:
         return self.session_dir / f"rev_{index:04d}.bin"
 
+    def _full_file(self, prefix: str, index: int) -> Path:
+        return self.session_dir / f"{prefix}_{index:04d}.full"
+
     def _write_meta(self) -> None:
         meta = {
             "source_path": self.source_path,
             "title": self.title,
             "marks": self.marks,
             "labels": self.labels,
+            "kinds": self.kinds,
             "pos": self.pos,
             "saved_pos": self.saved_pos,
             "has_signatures": self.has_signatures,
@@ -284,8 +307,11 @@ class DocumentSession(QObject):
     def _drop_redo(self) -> None:
         for i in range(self.pos + 1, len(self.marks)):
             self._rev_file(i).unlink(missing_ok=True)
+            self._full_file("rev", i).unlink(missing_ok=True)
+            self._full_file("pre", i).unlink(missing_ok=True)
         del self.marks[self.pos + 1 :]
         del self.labels[self.pos + 1 :]
+        del self.kinds[self.pos + 1 :]
 
     def _record(self, label: str, cs: ChangeSet) -> None:
         """Working file has grown by one section: add it to the history."""
@@ -300,6 +326,7 @@ class DocumentSession(QObject):
             self._rev_file(self.pos + 1).write_bytes(f.read(new - self.marks[self.pos]))
         self.marks.append(new)
         self.labels.append(label)
+        self.kinds.append("a")
         self.pos += 1
         self._reopen()
         self._bump_pages(cs)
@@ -312,21 +339,32 @@ class DocumentSession(QObject):
         if self.is_dirty != was_dirty:
             self.dirty_changed.emit(self.is_dirty)
 
-    def _rebase(self) -> None:
+    def _record_replace(self, label: str, cs: ChangeSet) -> None:
+        """MuPDF refuses an incremental save: store the whole new file as one history entry."""
         was_dirty = self.is_dirty
-        new = self.work + ".new"
-        self.doc.save(new, garbage=0, encryption=pymupdf.PDF_ENCRYPT_KEEP)
+        i = self.pos + 1
+        self._drop_redo()
+        post = self._full_file("rev", i)
+        self.doc.save(str(post), garbage=0, encryption=pymupdf.PDF_ENCRYPT_KEEP)
         self._close_doc()
-        os.replace(new, self.work)
-        self._reset_history(saved_pos=-1)
-        self._bump_pages(ALL_CHANGED)
-        self._emit(ALL_CHANGED, was_dirty)
+        os.replace(self.work, self._full_file("pre", i))  # untouched file = state at self.pos
+        shutil.copyfile(post, self.work)
+        self.marks.append(os.path.getsize(self.work))
+        self.labels.append(label)
+        self.kinds.append("r")
+        self.pos = i
+        self._reopen()
+        self._bump_pages(ALL_CHANGED if cs.pages is None else cs)
+        self._write_meta()
+        self._emit(cs, was_dirty)
 
     def _reset_history(self, saved_pos: int) -> None:
-        for f in self.session_dir.glob("rev_*.bin"):
-            f.unlink()
+        for pattern in ("rev_*.bin", "rev_*.full", "pre_*.full"):
+            for f in self.session_dir.glob(pattern):
+                f.unlink()
         self.marks = [os.path.getsize(self.work)]
         self.labels = [""]
+        self.kinds = [""]
         self.pos = 0
         self.saved_pos = saved_pos
         self._reopen()
@@ -343,7 +381,7 @@ class DocumentSession(QObject):
         if cs is None:
             cs = ALL_CHANGED
         if not self.doc.can_save_incrementally():
-            self._rebase()
+            self._record_replace(label, cs)
             return
         self.doc.saveIncr()
         self._close_doc()
@@ -392,8 +430,11 @@ class DocumentSession(QObject):
             return
         was_dirty = self.is_dirty
         self._close_doc()
-        with open(self.work, "r+b") as f:
-            f.truncate(self.marks[self.pos - 1])
+        if self.kinds[self.pos] == "r":
+            shutil.copyfile(self._full_file("pre", self.pos), self.work)
+        else:
+            with open(self.work, "r+b") as f:
+                f.truncate(self.marks[self.pos - 1])
         self.pos -= 1
         self._after_history_move(was_dirty)
 
@@ -402,8 +443,11 @@ class DocumentSession(QObject):
             return
         was_dirty = self.is_dirty
         self._close_doc()
-        with open(self.work, "ab") as f:
-            f.write(self._rev_file(self.pos + 1).read_bytes())
+        if self.kinds[self.pos + 1] == "r":
+            shutil.copyfile(self._full_file("rev", self.pos + 1), self.work)
+        else:
+            with open(self.work, "ab") as f:
+                f.write(self._rev_file(self.pos + 1).read_bytes())
         self.pos += 1
         self._after_history_move(was_dirty)
 
